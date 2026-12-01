@@ -12,36 +12,66 @@
     {
       "name": "stride-copilot",
       "description": "Task lifecycle skills and custom agents for Stride kanban: claiming, completing, and creating tasks and goals for AI agents in GitHub Copilot CLI.",
+      "author": {
+        "name": "Jeff Morgan",
+        "email": "cheezy@letstango.ca",
+        "url": "https://github.com/cheezy"
+      },
       "version": "2.45.0",
       "source": "./plugins/stride-copilot"
     },
     {
       "name": "stride-copilot-ideation",
       "description": "Turn an idea into shipped Stride tasks from GitHub Copilot CLI: an interactive ideation session that produces a committed requirements doc, plus a stridify step that decomposes it into a Stride batch and posts it to the API.",
+      "author": {
+        "name": "Jeff Morgan",
+        "email": "cheezy@letstango.ca",
+        "url": "https://github.com/cheezy"
+      },
       "version": "0.5.0",
       "source": "./plugins/stride-copilot-ideation"
     },
     {
       "name": "stride-copilot-security-review",
       "description": "AI-powered security review for code changes via the security-review-essentials skill: multi-language semantic vulnerability detection with SARIF output and CI severity gating.",
+      "author": {
+        "name": "Jeff Morgan",
+        "email": "cheezy@letstango.ca",
+        "url": "https://github.com/cheezy"
+      },
       "version": "0.5.1",
       "source": "./plugins/stride-copilot-security-review"
     },
     {
       "name": "stride-copilot-lite",
       "description": "Produce Stride-shaped goal and task markdown documents on disk from a free-text prompt \u2014 no API calls, no kanban auth. New in v0.4.0: the hook layer actually fires on Copilot CLI (before_task, after_task and after_goal were all inert), plus a decision matrix, task enrichment, hook-failure triage, step telemetry, three optional cross-plugin integrations, and the failed-verdict note rule the completion API already enforces. Breaking: the four skill directories were renamed.",
+      "author": {
+        "name": "Jeff Morgan",
+        "email": "cheezy@letstango.ca",
+        "url": "https://github.com/cheezy"
+      },
       "version": "0.9.0",
       "source": "./plugins/stride-copilot-lite"
     },
     {
       "name": "launchdarkly-copilot",
       "description": "Generate correct, testable, and removable LaunchDarkly feature-flag code from GitHub Copilot \u2014 Java server SDK plus the TypeScript SDKs (Node server, client-side JS, React) with scaffolding, flag-removal skills, and an anti-pattern review agent.",
+      "author": {
+        "name": "Jeff Morgan",
+        "email": "cheezy@letstango.ca",
+        "url": "https://github.com/cheezy"
+      },
       "version": "0.2.0",
       "source": "./plugins/launchdarkly-copilot"
     },
     {
       "name": "stride-copilot-exploratory-testing",
       "description": "Structured, charter-based exploratory testing for GitHub Copilot CLI: plan charters, run timeboxed sessions with named heuristics and oracles, and capture findings \u2014 the Copilot port of cheezy/stride-exploratory-testing.",
+      "author": {
+        "name": "Jeff Morgan",
+        "email": "cheezy@letstango.ca",
+        "url": "https://github.com/cheezy"
+      },
       "version": "0.4.0",
       "source": "./plugins/stride-copilot-exploratory-testing"
     }
