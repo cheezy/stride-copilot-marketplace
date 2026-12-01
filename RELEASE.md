@@ -67,14 +67,19 @@ Assume the upstream plugin has just tagged a new version (e.g. `stride-copilot` 
 6. **Stage the re-vendored tree and secret-scan it and the whole history**, from the repository root:
 
    ```bash
-   cd "$(git rev-parse --show-toplevel)"
-   git add -A
-   SECRET_RE='BEGIN [A-Z ]*PRIVATE KEY\|ghp_[A-Za-z0-9]\{20,\}\|github_pat_[A-Za-z0-9_]\{20,\}\|stride_dev_[A-Za-z0-9+/=]\{30,\}\|stride_prod_[A-Za-z0-9+/=]\{30,\}'
-   git --no-pager grep -n -G --cached "$SECRET_RE"
-   git --no-pager grep -n -G "$SECRET_RE" $(git rev-list --all)
+   CATALOG_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
+   if [ -n "$CATALOG_ROOT" ] && grep -q '"name": "stride-copilot-marketplace"' "$CATALOG_ROOT/.github/plugin/marketplace.json" 2>/dev/null; then
+     cd "$CATALOG_ROOT"
+     git add -A
+     SECRET_RE='BEGIN [A-Z ]*PRIVATE KEY\|ghp_[A-Za-z0-9]\{20,\}\|github_pat_[A-Za-z0-9_]\{20,\}\|stride_dev_[A-Za-z0-9+/=]\{30,\}\|stride_prod_[A-Za-z0-9+/=]\{30,\}'
+     git --no-pager grep -n -G --cached "$SECRET_RE"
+     git --no-pager grep -n -G "$SECRET_RE" $(git rev-list --all)
+   else
+     echo "REFUSED: not inside a stride-copilot-marketplace checkout. Nothing was staged or scanned; cd into the catalog and run this block again."
+   fi
    ```
 
-   **Expect literally zero output from both scans.** Any hit is a real finding — stop, do not commit, and rotate the credential. There is no allow-list to consult and none to widen. See [About the secret-scan pattern](#about-the-secret-scan-pattern) for why each clause is shaped the way it is; do not simplify it without re-reading that section.
+   **Expect literally zero output from both scans.** Any hit is a real finding — stop, do not commit, and rotate the credential. There is no allow-list to consult and none to widen. A `REFUSED:` line is output too: the block found no catalog to scan, so nothing has passed and the commit below must not run. See [About the secret-scan pattern](#about-the-secret-scan-pattern) for why each clause is shaped the way it is; do not simplify it without re-reading that section.
 
    Only when both scans printed nothing, commit and push:
 
@@ -87,11 +92,13 @@ Assume the upstream plugin has just tagged a new version (e.g. `stride-copilot` 
 
    **Stage first, because history alone cannot see what you are about to commit.** `$(git rev-list --all)` lists commits, so the second scan reads committed history only, and the files step 1's `rsync` has just copied in sit in no commit yet. `git add -A` puts every one of them in the index — new files, changed files, and the removal of any file `rsync --delete` dropped — and `git grep --cached` reads the index, which is exactly the tree the commit records. Keep the history scan as well: the index cannot see a credential that an earlier commit added and a later one removed.
 
-   **Run from the root, and without `-I`.** `git grep` searches only the current directory and below, while `git add -A` stages the whole tree, so from a subdirectory both scans would come back empty over files they never read; the `cd` removes that. And `-I` would skip every file git treats as binary — including any plain-text file a vendored `.gitattributes` marks `binary` or `-diff` — so a credential there would reach the commit with no output at all. Without it, a match in such a file is reported as a `Binary file … matches` line, which is a hit like any other. A compressed archive or non-UTF-8 text is opaque to both scans either way, so a vendored tree should not carry one.
+   **Run from the root, and without `-I`.** `git grep` searches only the current directory and below, while `git add -A` stages the whole tree, so from a subdirectory both scans would come back empty over files they never read; the `cd` to the top level removes that. And `-I` would skip every file git treats as binary — including any plain-text file a vendored `.gitattributes` marks `binary` or `-diff` — so a credential there would reach the commit with no output at all. Without it, a match in such a file is reported as a `Binary file … matches` line, which is a hit like any other. A compressed archive or non-UTF-8 text is opaque to both scans either way, so a vendored tree should not carry one.
 
-   **Keep `-G`.** `SECRET_RE` is a basic regular expression — its `\|` and `\{30,\}` mean alternation and a repeat count only in that mode — and `git grep` otherwise takes its mode from the operator's `grep.patternType` or `grep.extendedRegexp` setting. Under `extended` or `perl` those characters are literals, the pattern matches nothing, and both scans print the empty output this step reads as a pass. `-G` (`--basic-regexp`) fixes the mode on the command line, so the gate means the same thing on every machine.
+   **The block checks it is in this catalog before it does anything.** Run from inside another git work tree, `git rev-parse --show-toplevel` names *that* repository, so an unguarded `cd` would stage its files and scan a tree that is not the catalog, printing the same nothing a pass prints. Where there is no work tree at all — inside `.git`, or outside any repository — it prints nothing, and `cd ""` succeeds silently in bash, zsh and sh, so the block would run wherever it was pasted. So the block stages and scans only when the top level holds `.github/plugin/marketplace.json` naming `stride-copilot-marketplace`, and otherwise prints a `REFUSED:` line and touches nothing. It skips rather than calling `exit`, which would close the terminal the block was pasted into. `bash scripts/test-scan-guard.sh` re-runs every one of these cases, in bash and zsh, in a throwaway clone it deletes afterwards.
 
-   **Keep `--no-pager`.** In a terminal, `git grep` sends any output it has to the pager, and a pager started by the first scan reads the keystrokes of the lines pasted after it — so on any index hit the history scan is swallowed and never runs, or worse, `less` treats the pasted text as its own commands. `--no-pager` prints straight to the terminal, so a pasted block runs every line it shows.
+   **Keep `-G`.** `SECRET_RE` is a basic regular expression — its `\|` and `\{30,\}` mean alternation and a repeat count only in that mode — and `git grep` otherwise takes its mode from the operator's `grep.patternType` or `grep.extendedRegexp` setting. Under `extended` or `perl` those characters are literals, the pattern matches nothing, and both scans print the empty output this step reads as a pass. Under `fixed` the whole pattern is one literal string that matches only a copy of its own definition, so a real token goes unreported beside that self-match. `-G` (`--basic-regexp`) fixes the mode on the command line, so the gate means the same thing on every machine.
+
+   **Keep `--no-pager`.** In a terminal, `git grep` starts the pager, and a pager started by the first scan reads the keystrokes of the lines pasted after it — so the history scan is swallowed or mangled and never runs, or worse, `less` treats the pasted text as its own commands. Under git's default `LESS=FRX` that happens on any index hit, however short; with a `LESS` or `core.pager` that drops `-F`, the pager holds the terminal even when the index scan found nothing. `--no-pager` prints straight to the terminal, so a pasted block runs every line it shows. It is an option to `git` itself, so it goes before `grep`, never after.
 
    **What a hit costs depends on which scan printed it.** The index scan prints `<path>:<line>:` (or `Binary file <path> matches`); the history scan prints `<commit>:<path>:<line>:` (or `Binary file <commit>:<path> matches`). Read the two outputs together, because a token that is already committed and still in the tree is reported by *both*:
 
@@ -174,14 +181,19 @@ Assume the new plugin `<name>` has a tagged release `vX.Y.Z`. From the repositor
 7. **Stage the new plugin tree and secret-scan it and the whole history**, from the repository root, exactly as in [Sync steps](#sync-steps) step 6:
 
    ```bash
-   cd "$(git rev-parse --show-toplevel)"
-   git add -A
-   SECRET_RE='BEGIN [A-Z ]*PRIVATE KEY\|ghp_[A-Za-z0-9]\{20,\}\|github_pat_[A-Za-z0-9_]\{20,\}\|stride_dev_[A-Za-z0-9+/=]\{30,\}\|stride_prod_[A-Za-z0-9+/=]\{30,\}'
-   git --no-pager grep -n -G --cached "$SECRET_RE"
-   git --no-pager grep -n -G "$SECRET_RE" $(git rev-list --all)
+   CATALOG_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
+   if [ -n "$CATALOG_ROOT" ] && grep -q '"name": "stride-copilot-marketplace"' "$CATALOG_ROOT/.github/plugin/marketplace.json" 2>/dev/null; then
+     cd "$CATALOG_ROOT"
+     git add -A
+     SECRET_RE='BEGIN [A-Z ]*PRIVATE KEY\|ghp_[A-Za-z0-9]\{20,\}\|github_pat_[A-Za-z0-9_]\{20,\}\|stride_dev_[A-Za-z0-9+/=]\{30,\}\|stride_prod_[A-Za-z0-9+/=]\{30,\}'
+     git --no-pager grep -n -G --cached "$SECRET_RE"
+     git --no-pager grep -n -G "$SECRET_RE" $(git rev-list --all)
+   else
+     echo "REFUSED: not inside a stride-copilot-marketplace checkout. Nothing was staged or scanned; cd into the catalog and run this block again."
+   fi
    ```
 
-   **Expect literally zero output from both scans.** Any hit is a real finding — stop, do not commit, and rotate the credential. Staging first matters even more here: the new plugin tree is entirely untracked, so the history scan alone sees none of it, and only the staged-tree scan (`git grep --cached`) reads it before the commit. This is the same pattern as the [Sync steps](#sync-steps); keep the two identical, and read step 6 there for why the blocks are separate, why the scan runs from the root without `-I` and with `-G` and `--no-pager`, and what an index hit costs against a history hit. See [About the secret-scan pattern](#about-the-secret-scan-pattern).
+   **Expect literally zero output from both scans.** Any hit is a real finding — stop, do not commit, and rotate the credential. Staging first matters even more here: the new plugin tree is entirely untracked, so the history scan alone sees none of it, and only the staged-tree scan (`git grep --cached`) reads it before the commit. This is the same pattern as the [Sync steps](#sync-steps); keep the two identical, and read step 6 there for why the blocks are separate, why the block refuses to run outside this catalog, why the scan runs from the root without `-I` and with `-G` and `--no-pager`, and what an index hit costs against a history hit. See [About the secret-scan pattern](#about-the-secret-scan-pattern).
 
    Only when both scans printed nothing, commit and push:
 
