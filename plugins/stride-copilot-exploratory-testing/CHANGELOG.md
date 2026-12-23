@@ -4,6 +4,19 @@ All notable changes to the `stride-copilot-exploratory-testing` plugin are docum
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-23
+
+### Changed
+
+- **The `charter-generator` no longer charters edge cases** (W3350, porting the Claude Code plugin's W3346). Unit tests pin edge cases, which are known boundary conditions; exploratory testing is there to discover the unknown. Change mode used to give every supplied edge case a charter or tie it to a named unit test. It now charters only what the change-risk lenses and the ordinary steps raise, a `change-risk` charter always names its `lens`, and an edge case whose text asks for a session gets none.
+  - The chartering skill's change section is now *Chartering what a change leaves unknown*, its advice to widen a check into an open question now leaves out an edge case of a code change, its requirements source no longer sends a code change to probe a requirement's edges, and the README and the nightmare-headline skill's list of causes follow the same rule.
+  - `fixtures/example-charters.md` reworks its change-context example, with an edge case that asks for its own charter, and adds *A change that sets off no lens*. Its advice to reframe a check leaves out an edge case of a code change.
+  - `lib/test-structure.sh` and `lib/test-structure.ps1` check the rule, fail on copies of the generator that bring the old one back, and refuse fifteen broken variants of the examples.
+
+### Removed
+
+- **The `edge_cases_covered` output field** (W3350). A caller that reads it must expect it to be absent.
+
 ## [0.4.0] - 2026-11-07
 
 Ports the plugin side of the G503 batch from the Claude Code plugin (its 0.5.0, W2578 to W2581) to GitHub Copilot, in this edition's own wording. The heuristics skill gains twelve change-risk lenses; the oracles skill and the explorer card gain two oracles; the explore skill reads an optional project environment file, `.exploratory.md`; the `explorer` gains an optional probe harness and output contract `1.1`; and the `charter-generator` gains a change mode.
