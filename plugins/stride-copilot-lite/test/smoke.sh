@@ -1083,7 +1083,35 @@ g417_has "the clamp is performed by a step, not just described" "$WF" \
 g417_has "the clamp names the min it applies" "$WF" \
   "min(max_review_iterations, 2)"
 assert_eq "the ceiling carries its canon anchor exactly once" \
-  "$(grep -c 'canon:review-round-cap v1' "$WF")" "1"
+  "$(grep -c 'canon:review-round-cap v2' "$WF")" "1"
+
+# --- Round two is earned, never automatic (canon v2) ---------------
+g417_has "round two has to be earned" "$WF" \
+  "**Round two must be earned.**"
+g417_has "a code-path fix earns round two" "$WF" \
+  "a fix changed a **code path**, as defined below;"
+g417_has "a critical earns round two" "$WF" \
+  "round one reported a \`critical\`;"
+g417_has "a security finding earns round two by category or subject" "$WF" \
+  "round one reported a security finding at any severity, by its \`category\` or by its subject;"
+g417_has "a standing escalation earns round two" "$WF" \
+  "a Step 6a or Step 6c escalation is standing;"
+g417_has "a report that cannot be judged earns round two" "$WF" \
+  "the report was prose-only, or its \`issues[]\` was absent or empty"
+g417_has "doubt runs round two" "$WF" \
+  "If you cannot tell whether one applies, run round two."
+g417_has "without a trigger the task completes on round one" "$WF" \
+  "**With none of them, there is no round two.** Go to Step 8 on round one's report"
+g417_has "an unsure path counts as code" "$WF" \
+  "A path that fits none of them, or that you are unsure of, is code."
+g417_has "the hooks file counts as code" "$WF" \
+  "So is the hooks file, \`.stride_lite.md\`, although it is markdown"
+g417_has "the loop-back asks whether round two is earned" "$WF" \
+  "**If round two is earned**, re-run Steps 6,"
+g417_has "the completion conditions name the third ending" "$WF" \
+  "one of the three sanctioned non-approval termini"
+g417_has "a fix with no second review is recorded" "$WF" \
+  "**and any fixed without a second review**, marked as fixed"
 
 # --- The four-way ceiling disposition ------------------------------
 g417_has "the ceiling records important and minor findings" "$WF" \
@@ -1635,6 +1663,56 @@ if [ "$CARD_LINES" -ge 10 ] && [ "$CARD_LINES" -le 20 ]; then
 else
   nope "card size" "a compressed index of 10-20 STEP lines" "$CARD_LINES"
 fi
+
+# ------------------------------------------------------------------
+# parent_goal: adding a task to a goal already in Stride (W3320)
+# ------------------------------------------------------------------
+
+echo ""
+echo "parent_goal contract (W3320)"
+
+# Every needle is looked for in the section, not the file, so a sentence that
+# drifts elsewhere cannot keep a check green.
+PG_CT="$REPO_ROOT/skills/stride-copilot-lite-create-task/SKILL.md"
+PG_CG="$REPO_ROOT/skills/stride-copilot-lite-create-goal/SKILL.md"
+PG_SECTION="$SANDBOX/parent-goal-section.txt"
+awk '/^## When the task belongs to a goal already in Stride$/{f=1;next} f && /^## /{exit} f' "$PG_CT" > "$PG_SECTION"
+PG_BULLET="$SANDBOX/parent-goal-create-goal.txt"
+grep -F -- '- **Never adds tasks to a goal already in Stride.**' "$PG_CG" > "$PG_BULLET" || true
+
+g417_has "the example sends the goal's identifier" "$PG_SECTION" '"parent_goal": "G12"'
+g417_has "a database id and parent_id are never sent" "$PG_SECTION" \
+    'never a database id, and never send `parent_id`'
+g417_has "the goal is looked for only on the token's board" "$PG_SECTION" \
+    "only on the board the submitter's token belongs to"
+g417_has "the goal must be open" "$PG_SECTION" \
+    'not archived, not Done, and not waiting for its `after_goal` result'
+g417_has "the assignee is not inherited" "$PG_SECTION" "assignee is not inherited"
+g417_has "a refused value creates nothing" "$PG_SECTION" \
+    '`422` under `errors.parent_goal`, and nothing is created'
+assert_eq "the table has one row per refusal reason" \
+  "$(grep '^| ' "$PG_SECTION" | grep -vc '^| The value ')" "7"
+g417_has "a null parent_id in the response is explained" "$PG_SECTION" \
+    'Check `parent_id` in the `201` response'
+
+# Both skills state the limits that remain, so neither can be read alone as
+# saying that a task can be moved or deleted.
+g417_has "create-task says an existing task cannot be moved" "$PG_SECTION" \
+    "existing task cannot be moved to another goal through the API"
+g417_has "create-task says no endpoint deletes a task" "$PG_SECTION" \
+    "no endpoint deletes a task"
+g417_has "create-goal says a task cannot be moved or deleted" "$PG_BULLET" \
+    "cannot move an existing task to another goal or delete one"
+g417_has "create-goal sends later work through parent_goal" "$PG_BULLET" \
+    'submitted with `parent_goal` set to that goal'
+g417_has "create-goal names the section by its heading" "$PG_BULLET" \
+    '"When the task belongs to a goal already in Stride" in `stride-copilot-lite-create-task`'
+
+# The field is for the submitter. It must never enter the task template.
+assert_eq "the task template carries no parent_goal" \
+  "$(awk '/^```markdown$/{f=1;next} /^```$/{f=0} f' "$PG_CT" "$PG_CG" | grep -c 'parent_goal')" "0"
+assert_eq "the decomposer recommends no sub-goal" \
+  "$(grep -ci 'sub-goal' "$REPO_ROOT/agents/create-decomposer.agent.md")" "0"
 
 # ------------------------------------------------------------------
 # Release surface: documented counts vs actual files (W2032)

@@ -25,7 +25,7 @@ Assume the upstream plugin has just tagged a new version (e.g. `stride-copilot` 
 1. **Re-vendor the plugin tree**, excluding the source `.git` directory and any secret files:
 
    ```bash
-   rsync -a --delete \
+   rsync -a --checksum --delete \
      --exclude='.git' \
      --exclude='.stride' \
      --exclude='.stride_auth.md' \
@@ -37,7 +37,7 @@ Assume the upstream plugin has just tagged a new version (e.g. `stride-copilot` 
      /path/to/stride-copilot/ plugins/stride-copilot/
    ```
 
-   `--delete` ensures files removed upstream are also removed from the vendored copy. Never copy `.git`, the `.stride/` runtime dir, `.stride_auth.md`, `.env*`, `*.local`, or the `.stride-env-cache` / `.stride-changed-files.json` runtime artifacts — this repo is **public**.
+   `--checksum` compares file contents: without it `rsync` skips a file whose size and time match, so an edit that keeps a file's length, such as a version bump, can be left out of the copy. `--delete` ensures files removed upstream are also removed from the vendored copy. Never copy `.git`, the `.stride/` runtime dir, `.stride_auth.md`, `.env*`, `*.local`, or the `.stride-env-cache` / `.stride-changed-files.json` runtime artifacts — this repo is **public**.
 
    This exclude list is **identical to the one in [Adding a new plugin](#adding-a-new-plugin)** below, and to the `stride-codex-marketplace` `RELEASE.md`. Keep all three in lockstep: the plugin repo you rsync *from* sits beside a real `.stride_auth.md`, so this list is the primary containment. Do not rely on the vendored copy's own `.gitignore` catching a stray — that is luck, not design.
 
@@ -146,7 +146,7 @@ Assume the new plugin `<name>` has a tagged release `vX.Y.Z`. From the repositor
 1. **Vendor the new plugin tree** into a fresh `plugins/<name>/`, excluding `.git`, the gitignored `.stride/` runtime dir, and any secret files:
 
    ```bash
-   rsync -a --delete \
+   rsync -a --checksum --delete \
      --exclude='.git' \
      --exclude='.stride' \
      --exclude='.stride_auth.md' \

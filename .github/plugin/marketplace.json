@@ -17,7 +17,7 @@
         "email": "cheezy@letstango.ca",
         "url": "https://github.com/cheezy"
       },
-      "version": "2.55.0",
+      "version": "2.56.0",
       "source": "./plugins/stride-copilot"
     },
     {
@@ -50,7 +50,7 @@
         "email": "cheezy@letstango.ca",
         "url": "https://github.com/cheezy"
       },
-      "version": "0.9.0",
+      "version": "0.10.0",
       "source": "./plugins/stride-copilot-lite"
     },
     {
