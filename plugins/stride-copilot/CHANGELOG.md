@@ -4,6 +4,42 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.58.0] - 2026-12-29
+
+**To update from 2.57.0:** run `copilot plugin update stride-copilot`, then start a new Copilot CLI session.
+
+### Added
+
+- **A turn that ends while the agent holds a task shows Waiting for you** (W3408, a port of stride W3405). A question written as plain text started no wait, since only a prompt, a dialog and `ask_user` did. Now `Stop` starts one too, with `{"step":"user_wait","state":"started","kind":"question"}`, 15 seconds after the turn ended, whatever the agent's last message says; the hook never reads that message. Your next prompt, the main agent's next tool call and the end of the session end it, and with an open prompt it is one wait.
+- **What sends nothing.** A stop that the Stop gate refuses, an agent that goes on within the 15 seconds, a turn that did not end by itself, and a turn that ends while a subagent, an agent in the background or a shell command left in the background still works. Copilot's `Stop` does not list such work, so the hooks note it themselves, from `SubagentStart`, `SubagentStop`, each subagent's tool calls, the result of the shell and task tools, and the notifications that say it is over.
+- **What Copilot cannot tell** is in the README's "The waiting signal" and in `docs/HOOK_RESEARCH.md`: an agent that ends with a report shows as waiting too, and the built-in general-purpose agent, which reports no end, hides the wait until the claim or the session ends. Copilot CLI was not installed, so none of this was tried in a running session.
+
+### Security
+
+These are the fixes of stride 1.103.0 (D599 and D600), brought to this port (D602).
+
+- **The API address and the token come only from `.stride_auth.md`.** The diff upload, its retry and the after-goal check could take either from the text of the agent's command, or pair one from the command with one from the file. Now both come from the file, or nothing is sent. **If your project has no `.stride_auth.md`, diffs are no longer uploaded.**
+- **Plain `http` is refused** for every request with the token, unless the address is exactly `localhost` or `127.0.0.1`. Give a Stride server at another address `https`. An address or token with a character that does not belong is refused whole.
+- **The token and the diff are no longer in curl's arguments**, where other programs on the computer could read them. curl gets the token on standard input and the diff from a private temporary file. Every request with curl ignores your curl settings file and has a time limit; the diff upload had none.
+- **A `.stride_auth.md` in any folder is never in the uploaded diff**, in any letter case, tracked by git or not. Its text also stays out of other files' entries, where a file named like a pattern (`*.md`), a file replaced by a folder, or a submodule could bring it in. A file that `.stride_auth.md` links to and `.stride-env-cache` are left out as well.
+- A request to a server on your own computer no longer goes through a proxy set in your environment. The PowerShell scripts no longer follow a redirect with the token.
+- **The hooks no longer write through a link in the project folder.** A project made by someone else could hold a link in place of one of the plugin's state files, and a hook would overwrite the file it pointed at, before any task was claimed. State files are now written to a temporary file and renamed into place, or created only where nothing exists. The log and the skip list are appended to only while they are regular files. The hook also removes the links in `.stride` before every Bash command, for the files the agent's own commands write there.
+- **A `.stride` folder that is itself a link is not used.** Your `.stride.md` commands still run, but the hooks record nothing: no live reports and no diff are sent, continuous mode and the skip list stay off, and the stop check allows the stop. The workflow stops at its first step and says so. **If you link `.stride` yourself, for example from a git worktree, make it a real folder.**
+- **Nothing in `.stride-env-cache` is run as shell code any more.** The Bash hook ran the file's text, so it could hold a command that someone who had read only `.stride.md` would not see. Both hooks now take the known names only, each with one complete quoted value, as plain text. A file that ends inside a quote loads nothing. A base commit that `git` could read as an option is not used.
+- **A goal's answer from the server can set only the plugin's own names** for the `## after_goal` section. Any other, such as `PATH` or `BASH_ENV`, could make the section run another program.
+- **A skipped step's reason is no longer cut in the middle of a word.** Half a token at the cut could pass the server's redaction. A reason over 200 characters now ends at its last whole word, and is left out when not even one fits, as a failed command already was.
+
+### Fixed
+
+- `stride-hook.ps1` builds its uploads and checks without options that Windows PowerShell 5.1 does not have (D602). Not run on 5.1.
+
+### Changed
+
+- `hooks/hooks.json`: the first `Stop` entry is now `stride-hook.sh user-wait-stop Stop`, before the Stop gate, in place of the second entry `user-wait-end Stop`. `SubagentStart`, a second `Notification` entry and the shell and task tools' `PostToolUse` are new. All of them print nothing and exit 0.
+- The ending events read the claim and their input on every run now, not only while a wait is open.
+- The bash hook sends no live report while `.stride` is a link, as stride's does, also not one that was already waiting to go out.
+- `SECURITY.md` lists every request the plugin makes, the rules for the token, and what the hooks do in a project folder made by someone else. The new suites `hooks/test-stride-auth.sh` and `hooks/test-stride-state.sh` test those rules for both the Bash and the PowerShell scripts (D602).
+
 ## [2.57.0] - 2026-12-26
 
 **To update from 2.56.1:** run `copilot plugin update stride-copilot`, then start a new Copilot CLI session.

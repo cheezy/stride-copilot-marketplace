@@ -53,6 +53,13 @@ assert_contains() {
   fi
 }
 
+# (D602) The hooks take the API address and token from .stride_auth.md only.
+# $1 = project dir, $2 = token, $3 = address.
+write_auth() {
+  printf -- '- **API URL:** `%s`\n- **API Token:** `%s`\n' \
+    "${3:-https://stride.example.com}" "${2:-tok}" > "$1/.stride_auth.md"
+}
+
 assert_exit() {
   local label="$1" expected="$2" actual="$3"
   if [ "$expected" -eq "$actual" ]; then
@@ -1877,6 +1884,10 @@ for a in "\$@"; do
       ;;
   esac
   case "\$a" in
+    @-)
+      # (D602) The Authorization header, which arrives on stdin.
+      { printf 'STDIN: '; cat; } >> "$fixture"
+      ;;
     @*)
       printf 'BODY:\n' >> "$fixture"
       cat "\${a#@}" >> "$fixture" 2>/dev/null || true
@@ -1930,6 +1941,7 @@ CURLSTUB
 .stride-env-cache
 .stride-changed-files.json
 .stride-diff-upload-state
+.stride_auth.md
 curl-call.txt
 GITIGNORE
     echo "v1" > tracked.txt
@@ -1946,9 +1958,10 @@ echo "ran after_doing"
 ```
 STRIDE
     printf "TASK_ID='42'\nTASK_BASE_REF='%s'\n" "$PUT_BASE" > .stride-env-cache
+    write_auth . test_token_abc123
   }
 
-  # 9a: PUT-success — token+URL in $COMMAND triggers a PUT with the snapshot body
+  # 9a: PUT-success — token+URL in .stride_auth.md trigger a PUT with the snapshot body
   PUT_DIR=$(mktemp -d)
   STUB_DIR=$(mktemp -d)
   PUT_FIXTURE="$PUT_DIR/curl-call.txt"
@@ -1962,7 +1975,7 @@ STRIDE
     PUT_CONTENTS=$(cat "$PUT_FIXTURE")
     assert_contains "9a: PUT call targets /api/tasks/42/changed_files" \
       "https://stride.example.com/api/tasks/42/changed_files" "$PUT_CONTENTS"
-    assert_contains "9a: PUT call sends Bearer token from \$COMMAND" \
+    assert_contains "9a: PUT call sends the token of .stride_auth.md on stdin" \
       "Bearer test_token_abc123" "$PUT_CONTENTS"
     assert_contains "9a: PUT call uses PUT method" "X PUT " "$PUT_CONTENTS"
 
@@ -2012,18 +2025,19 @@ STRIDE
   fi
   rm -rf "$PUT_DIR" "$STUB_DIR"
 
-  # 9b: No Authorization header in $COMMAND → no PUT call
+  # 9b: no .stride_auth.md → no PUT call, whatever the command holds (D602)
   NOTOK_DIR=$(mktemp -d)
   STUB_DIR=$(mktemp -d)
   NOTOK_FIXTURE="$NOTOK_DIR/curl-call.txt"
   make_curl_stub "$STUB_DIR" "$NOTOK_FIXTURE" 0
   (
     setup_put_repo "$NOTOK_DIR" || exit 1
-    COMPLETE_JSON='{"tool_input":{"command":"curl -X PATCH https://stride.example.com/api/tasks/42/complete"}}'
+    rm -f .stride_auth.md
+    COMPLETE_JSON='{"tool_input":{"command":"curl -X PATCH https://stride.example.com/api/tasks/42/complete -H \"Authorization: Bearer test_token\""}}'
     echo "$COMPLETE_JSON" | CLAUDE_PROJECT_DIR="$PWD" PATH="$STUB_DIR:$PATH" bash "$HOOK_SCRIPT" pre > /dev/null 2>&1
   )
   if [ ! -f "$NOTOK_FIXTURE" ]; then
-    echo -e "  ${GREEN}PASS${RESET}: 9b: no Bearer token in \$COMMAND → PUT skipped"
+    echo -e "  ${GREEN}PASS${RESET}: 9b: no .stride_auth.md → PUT skipped, whatever the command holds"
     PASS=$((PASS + 1))
   else
     echo -e "  ${RED}FAIL${RESET}: 9b: PUT was made despite missing token: $(cat "$NOTOK_FIXTURE")"
@@ -2074,6 +2088,7 @@ echo "ran"
 STRIDE
     # No TASK_ID line — only TASK_BASE_REF.
     printf "TASK_BASE_REF='%s'\n" "$BASE" > .stride-env-cache
+    write_auth .
     COMPLETE_JSON='{"tool_input":{"command":"curl -X PATCH https://stride.example.com/api/tasks/42/complete -H \"Authorization: Bearer test_token\""}}'
     echo "$COMPLETE_JSON" | CLAUDE_PROJECT_DIR="$PWD" PATH="$STUB_DIR:$PATH" bash "$HOOK_SCRIPT" pre > /dev/null 2>&1
   )
@@ -2116,6 +2131,7 @@ echo "ran"
 ```
 STRIDE
     printf "TASK_ID='42'\nTASK_BASE_REF='%s'\n" "$BASE" > .stride-env-cache
+    write_auth .
     COMPLETE_JSON='{"tool_input":{"command":"curl -X PATCH https://stride.example.com/api/tasks/42/complete -H \"Authorization: Bearer tok\""}}'
     echo "$COMPLETE_JSON" | CLAUDE_PROJECT_DIR="$PWD" PATH="$STUB_DIR:$PATH" bash "$HOOK_SCRIPT" pre > /dev/null 2>&1
   )
@@ -2151,6 +2167,7 @@ STRIDE
   (
     cd "$FAIL_DIR" || exit 1
     setup_put_repo "$FAIL_DIR" > /dev/null 2>&1 || exit 1
+    write_auth .
     COMPLETE_JSON='{"tool_input":{"command":"curl -X PATCH https://stride.example.com/api/tasks/42/complete -H \"Authorization: Bearer tok\""}}'
     echo "$COMPLETE_JSON" | CLAUDE_PROJECT_DIR="$PWD" PATH="$STUB_DIR:$PATH" bash "$HOOK_SCRIPT" pre > /dev/null 2>&1
   )
@@ -2181,6 +2198,7 @@ STRIDE
     HAS_JQ=false
     HOOK_NAME=after_doing
     TASK_ID=42
+    write_auth .
     COMMAND='curl -X PATCH https://stride.example.com/api/tasks/42/complete -H "Authorization: Bearer tok"'
     PROJECT_DIR="$NOJQ_DIR"
     PATH="$NOJQ_STUB:$PATH"
@@ -2250,9 +2268,9 @@ fi
 # ============================================================
 # Test Group 10: D54 changed_files credential resolution
 # ============================================================
-# resolve_stride_api_url / resolve_stride_api_token read $PROJECT_DIR/.stride_auth.md
-# as the PRIMARY source (production "**API Token:**" line, deliberately NOT the
-# "**Local API Token:**" line), falling back to the $COMMAND literals. The token
+# stride_heartbeat_auth_url / stride_heartbeat_auth_token read $PROJECT_DIR/.stride_auth.md
+# and nothing else (the production "**API Token:**" line, never the
+# "**Local API Token:**" line, and never the text of $COMMAND). The token
 # must never be logged. Sourcing the hook script with no PHASE defines the
 # functions without running the main flow (see the early-return guard).
 echo ""
@@ -2270,7 +2288,7 @@ RESULT=$(
   # shellcheck disable=SC1090
   source "$HOOK_SCRIPT" 2>/dev/null || true
   PROJECT_DIR="$D54_DIR"; COMMAND=''
-  resolve_stride_api_token
+  stride_heartbeat_auth_token
 )
 assert_eq "10a: token resolved from .stride_auth.md (production line)" \
   "stride_dev_PRODUCTIONTOKEN" "$RESULT"
@@ -2278,7 +2296,7 @@ RESULT=$(
   # shellcheck disable=SC1090
   source "$HOOK_SCRIPT" 2>/dev/null || true
   PROJECT_DIR="$D54_DIR"; COMMAND=''
-  resolve_stride_api_url
+  stride_heartbeat_auth_url
 )
 assert_eq "10a: URL resolved from .stride_auth.md" \
   "https://www.stridelikeaboss.com" "$RESULT"
@@ -2288,7 +2306,7 @@ RESULT=$(
   # shellcheck disable=SC1090
   source "$HOOK_SCRIPT" 2>/dev/null || true
   PROJECT_DIR="$D54_DIR"; COMMAND=''
-  resolve_stride_api_token
+  stride_heartbeat_auth_token
 )
 if [ "$RESULT" = "stride_dev_LOCALONLYTOKEN" ]; then
   echo -e "  ${RED}FAIL${RESET}: 10b: resolved the Local API Token instead of the production token"
@@ -2308,29 +2326,21 @@ RESULT=$(
   # shellcheck disable=SC1090
   source "$HOOK_SCRIPT" 2>/dev/null || true
   PROJECT_DIR="$LOCAL_DIR"; COMMAND=''
-  resolve_stride_api_token
+  stride_heartbeat_auth_token
 )
 assert_eq "10c: only Local API Token present → empty token" "" "$RESULT"
 rm -rf "$LOCAL_DIR"
 
-# 10d: no auth file → fall back to the $COMMAND literals
+# 10d: no auth file → nothing is taken from the text of the command (D602)
 NOAUTH_DIR=$(mktemp -d)
 RESULT=$(
   # shellcheck disable=SC1090
   source "$HOOK_SCRIPT" 2>/dev/null || true
   PROJECT_DIR="$NOAUTH_DIR"
-  COMMAND='curl -X PATCH https://stride.example.com/api/tasks/42/complete -H "Authorization: Bearer cmd_fallback_token"'
-  resolve_stride_api_token
+  COMMAND='curl -X PATCH https://stride.example.com/api/tasks/42/complete -H "Authorization: Bearer cmd_literal_token"'
+  printf '%s|%s' "$(stride_heartbeat_auth_url)" "$(stride_heartbeat_auth_token)"
 )
-assert_eq "10d: token falls back to \$COMMAND literal" "cmd_fallback_token" "$RESULT"
-RESULT=$(
-  # shellcheck disable=SC1090
-  source "$HOOK_SCRIPT" 2>/dev/null || true
-  PROJECT_DIR="$NOAUTH_DIR"
-  COMMAND='curl -X PATCH https://stride.example.com/api/tasks/42/complete -H "Authorization: Bearer cmd_fallback_token"'
-  resolve_stride_api_url
-)
-assert_eq "10d: URL falls back to \$COMMAND literal" "https://stride.example.com" "$RESULT"
+assert_eq "10d: no auth file → neither value comes from the command" "|" "$RESULT"
 rm -rf "$NOAUTH_DIR"
 
 # 10e: shell-variable command + NO auth file → both empty (PUT silently skipped,
@@ -2341,7 +2351,7 @@ RESULT=$(
   source "$HOOK_SCRIPT" 2>/dev/null || true
   PROJECT_DIR="$SHELLVAR_DIR"
   COMMAND='curl -X PATCH "$STRIDE_API_URL/api/tasks/42/complete" -H "Authorization: Bearer $STRIDE_API_TOKEN"'
-  printf '%s|%s' "$(resolve_stride_api_url)" "$(resolve_stride_api_token)"
+  printf '%s|%s' "$(stride_heartbeat_auth_url)" "$(stride_heartbeat_auth_token)"
 )
 assert_eq "10e: shell-variable command + no auth file → no URL/token (PUT skipped)" "|" "$RESULT"
 rm -rf "$SHELLVAR_DIR"
@@ -2357,7 +2367,7 @@ RESULT=$(
   source "$HOOK_SCRIPT" 2>/dev/null || true
   PROJECT_DIR="$SHELLVAR_AUTH_DIR"
   COMMAND='curl -X PATCH "$STRIDE_API_URL/api/tasks/42/complete" -H "Authorization: Bearer $STRIDE_API_TOKEN"'
-  printf '%s|%s' "$(resolve_stride_api_url)" "$(resolve_stride_api_token)"
+  printf '%s|%s' "$(stride_heartbeat_auth_url)" "$(stride_heartbeat_auth_token)"
 )
 assert_eq "10f: shell-variable command + auth file → auth-file URL+token win" \
   "https://www.stridelikeaboss.com|stride_dev_PRODUCTIONTOKEN" "$RESULT"
@@ -2374,7 +2384,7 @@ LOG_STDERR=$(mktemp)
   # shellcheck disable=SC1090
   source "$HOOK_SCRIPT" 2>/dev/null || true
   PROJECT_DIR="$LOG_DIR"; COMMAND=''
-  resolve_stride_api_token
+  stride_heartbeat_auth_token
 ) > /dev/null 2>"$LOG_STDERR"
 if grep -q 'stride_dev_SECRETTOKEN' "$LOG_STDERR"; then
   echo -e "  ${RED}FAIL${RESET}: 10g: token leaked to stderr"
@@ -3579,6 +3589,7 @@ echo "after_goal ran for $GOAL_IDENTIFIER"
 ```
 STRIDE
     printf "TASK_ID='42'\n" > "$_dir/.stride-env-cache"
+    write_auth "$_dir"
     printf '%s' "$_dir"
   }
 
@@ -3607,8 +3618,7 @@ CURLSTUB
     chmod +x "$_stub/curl"
   }
 
-  # A /complete input with a truncated stdout (invalid JSON) and a URL+Bearer in
-  # the command so resolve_stride_api_url/token succeed with no .stride_auth.md.
+  # A /complete input with a truncated stdout (invalid JSON).
   D119_TRUNC_INPUT='{"tool_input":{"command":"curl -X PATCH https://stride.example.com/api/tasks/42/complete -H \"Authorization: Bearer tok\""},"tool_response":{"stdout":"{\"data\":{\"id\":42},\"hoo"}}'
 
   # 18a: truncated response + NO response file + armed endpoint → the fresh call
@@ -3776,6 +3786,7 @@ echo "after_goal_ran"
 ```
 STRIDE
   printf "TASK_ID='99'\n" > "$W19D_PROJ/.stride-env-cache"
+  write_auth "$W19D_PROJ" tok http://localhost:19099
   W19D_INPUT='{"tool_input":{"command":"curl -X PATCH http://localhost:19099/api/tasks/99/complete -H \"Authorization: Bearer tok\""},"tool_response":{"stdout":"{\"data\":{\"id\":99},\"hoo"}}'
   W19D_OUT=$(echo "$W19D_INPUT" | CLAUDE_PROJECT_DIR="$W19D_PROJ" bash "$HOOK_SCRIPT" post 2>&1)
   W19D_RC=$?
@@ -3898,6 +3909,7 @@ STRIDE
   (
     cd "$D142_ROOT/cloneA" || exit 1
     echo "task work" > task.txt
+    write_auth .
     D142_COMPLETE='{"tool_input":{"command":"curl -X PATCH https://stride.example.com/api/tasks/142/complete -H \"Authorization: Bearer tok\""}}'
     echo "$D142_COMPLETE" | CLAUDE_PROJECT_DIR="$PWD" PATH="$D142_STUB:$PATH" bash "$HOOK_SCRIPT" pre > /dev/null 2>&1
   )
@@ -4108,6 +4120,7 @@ git push -q origin main
 ```
 STRIDE
     printf "TASK_ID='55'\nTASK_BASE_REF='%s'\n" "$(cat base.ref)" > .stride-env-cache
+    write_auth .
     D142_PUSH_COMPLETE='{"tool_input":{"command":"curl -X PATCH https://stride.example.com/api/tasks/55/complete -H \"Authorization: Bearer tok\""}}'
     echo "$D142_PUSH_COMPLETE" | CLAUDE_PROJECT_DIR="$PWD" PATH="$D142_PUSH_STUB:$PATH" bash "$HOOK_SCRIPT" pre > /dev/null 2>&1
   )
@@ -4162,6 +4175,7 @@ echo "gate ran"
 ```
 STRIDE
     printf "TASK_ID='56'\nTASK_BASE_REF='%s'\nTASK_BASE_REF_TRUSTED='1'\n" "$(cat base.ref)" > .stride-env-cache
+    write_auth .
     D142_PRE_COMPLETE='{"tool_input":{"command":"curl -X PATCH https://stride.example.com/api/tasks/56/complete -H \"Authorization: Bearer tok\""}}'
     echo "$D142_PRE_COMPLETE" | CLAUDE_PROJECT_DIR="$PWD" PATH="$D142_PRE_STUB:$PATH" bash "$HOOK_SCRIPT" pre > /dev/null 2>&1
   )
@@ -5002,7 +5016,7 @@ G22STUB
     "$G22_TOKEN" > "$D/.stride_auth.md"
   g22_run "$D" "$S"
   assert_contains "22ad: cleartext http to a non-loopback host is refused" \
-    "cleartext http to the non-loopback host evil.example.com" "$G22_ERR"
+    "no API URL or token could be resolved" "$G22_ERR"
   assert_eq "22ad: and never reaches the network" "0" \
     "$(g22_calls "$S")"
   # A name that merely STARTS with 127. is an ordinary public domain.
@@ -5010,7 +5024,7 @@ G22STUB
     "$G22_TOKEN" > "$D/.stride_auth.md"
   g22_run "$D" "$S"
   assert_contains "22ad: a 127-prefixed NAME is not loopback" \
-    "cleartext http to the non-loopback host" "$G22_ERR"
+    "no API URL or token could be resolved" "$G22_ERR"
   # Real loopback is permitted through to the network — local dev uses it.
   printf '# auth\n\n- **API URL:** `http://127.0.0.1:4000`\n- **API Token:** `%s`\n' \
     "$G22_TOKEN" > "$D/.stride_auth.md"
@@ -5063,7 +5077,7 @@ G22STUB
   # nothing to do with jq. (That is exactly how it failed on first writing.)
   D=$(g22_proj); F="$D/farm"; S="$D/stub"; g22_stub "$S" "$G22_OK" 200
   g22_state "$D" "W2147" false
-  g22_farm "$F" bash cat head grep sed printf mktemp rm mkdir tr jq dirname
+  g22_farm "$F" bash cat head grep sed printf mktemp mv rm mkdir tr jq dirname
   cp "$S/curl" "$S/body.txt" "$S/code.txt" "$S/exit.txt" "$F/"
   G22_OUT=$(printf '{"cwd":"%s"}' "$D" | PATH="$F" "$G22_BASH" "$STOP_GATE" 2>/dev/null)
   assert_eq "22t: positive control — the same farm WITH jq blocks" "block" \
@@ -5224,14 +5238,13 @@ G22STUB
   # this task names. The case asserts what ACTUALLY happens rather than what
   # the branch name suggests: the resolver's own extraction regex is
   # `https?://`, so a non-http(s) URL yields no URL at all and the gate reaches
-  # the earlier no-URL-or-token permit. The gate's own "no recognised scheme"
-  # arm is therefore unreachable — see the note on it in stride-stop-gate.sh.
+  # the no-URL-or-token permit.
   D=$(g22_proj); S="$D/stub"; g22_stub "$S" "$G22_OK" 200; g22_state "$D" "W2147" false
   printf '# auth\n\n- **API URL:** `ftp://api.example.invalid`\n- **API Token:** `%s`\n' \
     "$G22_TOKEN" > "$D/.stride_auth.md"
   g22_run "$D" "$S"
   assert_eq "22ad2: a non-http(s) scheme permits" "" "$G22_OUT"
-  assert_contains "22ad2: and stops at the resolver, before the scheme branch" \
+  assert_contains "22ad2: and stops at the resolver" \
     "no API URL or token could be resolved" "$G22_ERR"
   assert_eq "22ad2: and never reaches the network" "0" "$(g22_calls "$S")"
 
@@ -5263,10 +5276,11 @@ G22STUB
   # trap g22_calls documents. Normalise through a guard instead.
   G22_TOKHITS=$(grep -c "$G22_TOKEN" "$S/curl.log" 2>/dev/null)
   case "$G22_TOKHITS" in ''|*[!0-9]*) G22_TOKHITS=0 ;; esac
-  G22_REDHITS=$(grep -c 'Bearer \[REDACTED\]' "$S/curl.log" 2>/dev/null)
+  # (D602) The header goes in on stdin, so no argument carries it at all.
+  G22_REDHITS=$(grep -c 'Bearer\|Authorization' "$S/curl.log" 2>/dev/null)
   case "$G22_REDHITS" in ''|*[!0-9]*) G22_REDHITS=0 ;; esac
   assert_eq "22ai: the recorder never captures the bearer value" "0" "$G22_TOKHITS"
-  assert_eq "22ai: it records the redaction marker instead" "1" "$G22_REDHITS"
+  assert_eq "22ai: no argument of curl carries the header" "0" "$G22_REDHITS"
   assert_eq "22ai: and still records the URL g22_calls counts" "1" "$(g22_calls "$S")"
 
   # --- Security ----------------------------------------------------------
@@ -5347,15 +5361,16 @@ G22NAIVE
     "$(jq -e . "$G22_HOOKS" > /dev/null 2>&1 && echo ok || echo no)"
   assert_eq "22n: a Stop entry is registered" "true" \
     "$(jq -r '.hooks | has("Stop")' "$G22_HOOKS" 2>/dev/null)"
-  # (W3390) The second entry is the waiting signal's, which never holds the turn.
-  assert_eq "22n: two Stop entries, the gate's first, with exactly one command each" "2 1 1" \
+  # (W3408) The first entry is the waiting signal's, which never holds the turn:
+  # it must note the gate's counter before the gate runs.
+  assert_eq "22n: two Stop entries, the gate's last, with exactly one command each" "2 1 1" \
     "$(jq -r '"\(.hooks.Stop | length) \(.hooks.Stop[0].hooks | length) \(.hooks.Stop[1].hooks | length)"' "$G22_HOOKS" 2>/dev/null)"
-  assert_eq "22n: the gate is registered once, and the second entry only ends a wait" "1 stride-hook.sh user-wait-end Stop" \
-    "$(jq -r '"\([.hooks[][].hooks[].command | select(test("stride-stop-gate"))] | length) \(.hooks.Stop[1].hooks[0].command | sub("^.*/"; ""))"' "$G22_HOOKS" 2>/dev/null)"
-  assert_eq "22n: the Stop entry carries no matcher (Stop is not tool-scoped)" "false" \
-    "$(jq -r '.hooks.Stop[0] | has("matcher")' "$G22_HOOKS" 2>/dev/null)"
+  assert_eq "22n: the gate is registered once, after the entry that notes the end of the turn" "1 stride-hook.sh user-wait-stop Stop" \
+    "$(jq -r '"\([.hooks[][].hooks[].command | select(test("stride-stop-gate"))] | length) \(.hooks.Stop[0].hooks[0].command | sub("^.*/"; ""))"' "$G22_HOOKS" 2>/dev/null)"
+  assert_eq "22n: the gate's entry carries no matcher (Stop is not tool-scoped)" "false" \
+    "$(jq -r '.hooks.Stop[1] | has("matcher")' "$G22_HOOKS" 2>/dev/null)"
   assert_eq "22n: it resolves to the stop gate via the port's path convention" "true" \
-    "$(jq -r '.hooks.Stop[0].hooks[0].command | (startswith("${CLAUDE_PLUGIN_ROOT}/") and endswith("stride-stop-gate.sh"))' "$G22_HOOKS" 2>/dev/null)"
+    "$(jq -r '.hooks.Stop[1].hooks[0].command | (startswith("${CLAUDE_PLUGIN_ROOT}/") and endswith("stride-stop-gate.sh"))' "$G22_HOOKS" 2>/dev/null)"
   # Only ONE Stop-family spelling: a loader honouring both would double-fire
   # the gate and double-spend its budget.
   assert_eq "22n: agentStop is not ALSO registered" "false" \
@@ -7059,18 +7074,18 @@ else
     assert_exit "28i: and the claim hook still exits 0" 0 "$G28_RC"
   done
   # The own-response id must be the resolved id: when the capture of this
-  # call's stdout cannot land (a read-only canonical file holding W4000), the
-  # resolver returns the stale task, and the id comparison refuses it.
-  if [ "$(id -u)" != "0" ]; then
-    G28_D=$(g28_proj)
-    printf '%s' '{"data":{"id":40,"identifier":"W4000"}}' > "$G28_D/.stride/.last-api-response.json"
-    chmod 400 "$G28_D/.stride/.last-api-response.json"
-    g28_claim "$G28_D" "$G28_CMD_FILE" "$G28_OK"
-    assert_eq "28q: a stale canonical file whose id is not this call's writes nothing" "0" "$(g28_count "$G28_D" '.task-*')"
-    chmod 600 "$G28_D/.stride/.last-api-response.json"
-  else
-    echo "  SKIP: 28q: running as root, mode bits do not bind"
-  fi
+  # call's stdout cannot land (its rename fails) and the file still holds W4000,
+  # the resolver returns the stale task, and the id comparison refuses it.
+  G28_D=$(g28_proj)
+  printf '%s' '{"data":{"id":40,"identifier":"W4000"}}' > "$G28_D/.stride/.last-api-response.json"
+  mkdir -p "$G28_D/nomv"
+  printf '#!/bin/bash\ncase "$*" in *last-api-response*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mv)" > "$G28_D/nomv/mv"
+  chmod +x "$G28_D/nomv/mv"
+  G28_PATH=$PATH; PATH="$G28_D/nomv:$PATH"
+  g28_claim "$G28_D" "$G28_CMD_FILE" "$G28_OK"
+  PATH=$G28_PATH
+  assert_contains "28q: the stale canonical file is still there" "W4000" "$(cat "$G28_D/.stride/.last-api-response.json")"
+  assert_eq "28q: a stale canonical file whose id is not this call's writes nothing" "0" "$(g28_count "$G28_D" '.task-*')"
 
   # The persisted-output notice is the only source: written only when the
   # command named the identifier it got back.
@@ -11404,13 +11419,12 @@ G49PY
   G49_REF="$SCRIPT_DIR/../../stride/hooks/stride-hook.sh"
   if [ -f "$G49_REF" ]; then
     g49_block() { awk '/^STRIDE_HEARTBEAT_INTERVAL=60$/{f=1} f{print} f && /^  stride_heartbeat_main$/{m=1} m && /^fi$/{exit}' "$1"; }
-    G49_MINE=$(g49_block "$HOOK_SCRIPT")
-    G49_THEIRS=$(g49_block "$G49_REF" | sed \
-      -e 's#^\# The plugin version from \.claude-plugin/plugin\.json beside this script, or$#\# The plugin version from plugin.json at the plugin root (one level above hooks/), or#' \
+    # Code only. The .turn-wait records are this port's own (W3408).
+    G49_MINE=$(g49_block "$HOOK_SCRIPT" | grep -v '^ *#' | sed -e 's# "$_dir"/\.turn-wait\.\*;#;#' -e 's# | "$_dir/\.turn-wait\.$1\.$2\."\*)#)#')
+    G49_THEIRS=$(g49_block "$G49_REF" | grep -v '^ *#' | sed \
       -e 's#_dir/\.\./\.claude-plugin/plugin\.json#_dir/../plugin.json#' \
-      -e 's#\\"plugin\\":\\"stride\\"#\\"plugin\\":\\"stride-copilot\\"#' \
-      -e 's#would make Claude$#would make Copilot#' -e 's#^\( *\)\# Code (or a test#\1\# (or a test#')
-    assert_eq "49m: the heartbeat and session-signal block is stride's (W3188/W3189/W3261), but for the manifest path and plugin name" \
+      -e 's#\\"plugin\\":\\"stride\\"#\\"plugin\\":\\"stride-copilot\\"#')
+    assert_eq "49m: the heartbeat and session-signal block is stride's (W3188/W3189/W3261), but for the manifest path, the plugin name and the turn's own records" \
       "same" "$([ -n "$G49_MINE" ] && [ "$G49_MINE" = "$G49_THEIRS" ] && echo same || echo differs)"
     g49_reset; rm -f "$G49_P/.stride/.heartbeat-last"
     (CLAUDE_PROJECT_DIR="$G49_P" bash "$G49_REF" heartbeat < /dev/null > /dev/null 2>&1); g49_wait 1 > /dev/null
@@ -11948,7 +11962,7 @@ G51FLOW
   G51_SKIPS='{"step":"explorer","state":"skipped","reason_code":"ran_inline","reason":"r"},{"step":"planner","state":"skipped","reason":"no code given"},{"step":"reviewer","state":"skipped","reason":"G86REASONSENTINEL"}'
   printf '%s' '{"workflow_steps":[{"name":"planner","dispatched":false,"reason":"q\"b\\n\nt\tc\u0001d\u007f/\u2028\u00e9"},{"name":"explorer","dispatched":false,"reason":"2026-12-17T10:00:00Z"}]}' > "$G51_DIR/canon.json"
   G51_CANON=$(printf '{"step":"planner","state":"skipped","reason":"q\\"b\\\\n\\nt\\tc\\u0001d\\u007f/\342\200\250\303\251"},{"step":"explorer","state":"skipped","reason":"2026-12-17T10:00:00Z"}')
-  python3 -c 'import json; print(json.dumps({"workflow_steps":[{"name":"planner","dispatched":False,"reason":"\u00e9\U0001F600"*125},{"name":"explorer","dispatched":False,"reason":"a"*200},{"name":"reviewer","dispatched":False,"reason":"b"*201}]}))' > "$G51_DIR/long.json"
+  python3 -c 'import json; print(json.dumps({"workflow_steps":[{"name":"planner","dispatched":False,"reason":"\u00e9\U0001F600"*100+" "+"\u00e9\U0001F600"*25},{"name":"explorer","dispatched":False,"reason":"a"*200},{"name":"reviewer","dispatched":False,"reason":"b"*200+" b"}]}))' > "$G51_DIR/long.json"
   jq -nc '{workflow_steps: [range(0; 30) | {name: "planner", dispatched: false, reason: "r\(.)"}]}' > "$G51_DIR/many.json"
 
   G51_CLIENT='"client":{"plugin":"stride-copilot","version":"'"$G49_VER"'"}'
@@ -12019,14 +12033,14 @@ G51FLOW
     ( set +u; set -- g51-unit; export CLAUDE_PROJECT_DIR="$G51_DIR/unit"
       eval "$G51_SRC" 2>/dev/null; "${_g51_args[@]}" ) 2>/dev/null
   }
-  assert_eq "51c: stride-copilot: no hook step is ever sent, and reason_code and reason are checked and cut to 200 code points -- the skips" \
+  assert_eq "51c: stride-copilot: no hook step is ever sent, and reason_code and reason are checked, a long reason at a whole word -- the skips" \
     "$G51_SKIPS" "$(g51_fn stride_step_skipped_events "$G51_DIR/steps.json")"
   assert_eq "51c: after_doing and before_review are never among them" "0" \
     "$(g51_fn stride_step_skipped_events "$G51_DIR/steps.json" | grep -c 'after_doing\|before_review\|before_doing\|after_review')"
   assert_eq "51c: jq's escaping is stride's canon" "$G51_CANON" \
     "$(g51_fn stride_step_skipped_events "$G51_DIR/canon.json")"
   _g51_long=$(g51_fn stride_step_skipped_events "$G51_DIR/long.json")
-  assert_eq "51c: reasons are cut to 200 code points" "200 200 200" \
+  assert_eq "51c: reasons over 200 code points end at the last whole word" "200 200 200" \
     "$(printf '[%s]' "$_g51_long" | jq -r 'map(.reason | length) | map(tostring) | join(" ")')"
   assert_eq "51c: an exact 200 is sent whole and 201 is cut" "yes" \
     "$(printf '[%s]' "$_g51_long" | jq -r 'if .[1].reason == ("a" * 200) and .[2].reason == ("b" * 200) then "yes" else "no" end')"
@@ -12138,8 +12152,8 @@ G51FLOW
   # --- 51d (matrix row 3): no dispatch hook is registered ---
   assert_eq "51d: stride-copilot: each mapped dispatch sends started then finished with a duration_ms, and other types, no type and no claim send nothing -- no hook entry runs an agent-step phase" \
     "0" "$(grep -c 'agent-step' "$SCRIPT_DIR/hooks.json")"
-  assert_eq "51d: and no entry matches a dispatch tool" "0" \
-    "$(jq '[.hooks[]?[]? | select((.matcher // "") | test("(?i)agent|task|subagent"))] | length' "$SCRIPT_DIR/hooks.json")"
+  assert_eq "51d: and no entry matches a dispatch tool, but for the waiting signal's own (W3408)" "0" \
+    "$(jq '[.hooks[]?[]? | select((.matcher // "") | test("(?i)agent|task|subagent")) | select(any(.hooks[]; .command | test("user-wait") | not))] | length' "$SCRIPT_DIR/hooks.json")"
   assert_eq "51d: no agent-step phase is dispatched (the step command is Group 52's)" "0" \
     "$(grep -c '"\$PHASE" = "agent-step' "$HOOK_SCRIPT")"
   g49_reset
@@ -12273,6 +12287,7 @@ G51FLOW
       set -- g51-ref
       # Its definitions up to the phase dispatch.
       eval "$(awk '/^if \[ "\$PHASE" = "heartbeat-post" \]/{exit} {print}' "$G51_REF")" > /dev/null 2>&1
+      eval "$(grep '^STRIDE_JQ_WORD_CUT=' "$G51_REF")"
       PROJECT_DIR="$G51_D"; STRIDE_MD="$G51_D/.stride.md"; ENV_CACHE="$G51_D/.stride-env-cache"
       STRIDE_STEP_REASON_CODES='["decision_matrix_skip","ran_inline","hook_body_empty","subsumed_by_task_spec","folded_into_prior_step","matrix_deviation"]'
       stride_step_post_claim 4242 777
@@ -13318,10 +13333,10 @@ else
 
   # --- 56a: the registration ---
   assert_eq "56a: the waiting hooks run for these events, each named in its command" \
-    "Notification=user-wait Notification|PostToolUse=user-wait-end PostToolUse|PostToolUseFailure=user-wait-end PostToolUseFailure|PreToolUse=user-wait PreToolUse|PreToolUse=user-wait-end PreToolUse|SessionEnd=user-wait-end SessionEnd|Stop=user-wait-end Stop|SubagentStop=user-wait-end SubagentStop|UserPromptSubmit=user-wait-end UserPromptSubmit" \
+    "Notification=user-wait Notification|Notification=user-wait-end Notification|PostToolUse=user-wait-end PostToolUse|PostToolUseFailure=user-wait-end PostToolUseFailure|PreToolUse=user-wait PreToolUse|PreToolUse=user-wait-end PreToolUse|SessionEnd=user-wait-end SessionEnd|Stop=user-wait-stop Stop|SubagentStart=user-wait-end SubagentStart|SubagentStop=user-wait-end SubagentStop|UserPromptSubmit=user-wait-end UserPromptSubmit" \
     "$(jq -r '[.hooks | to_entries[] | .key as $e | .value[].hooks[] | select(.command | test("user-wait")) | $e + "=" + (.command | sub("^.*/hooks/stride-hook\\.sh "; ""))] | sort | join("|")' "$G56_HOOKS")"
-  assert_eq "56a: these four entries have a matcher" \
-    "Notification permission_prompt|elicitation_dialog;PostToolUse ask_user|AskUserQuestion;PostToolUseFailure ask_user|AskUserQuestion;PreToolUse ask_user|AskUserQuestion" \
+  assert_eq "56a: these five entries have a matcher" \
+    "Notification permission_prompt|elicitation_dialog;Notification shell_completed|shell_detached_completed|agent_completed|agent_idle;PostToolUse ask_user|AskUserQuestion|bash|Bash|powershell|PowerShell|task|Task|agent|Agent;PostToolUseFailure ask_user|AskUserQuestion;PreToolUse ask_user|AskUserQuestion" \
     "$(jq -r '[.hooks | to_entries[] | .key as $e | .value[] | select([.hooks[].command | test("user-wait")] | any) | select(has("matcher")) | $e + " " + .matcher] | sort | join(";")' "$G56_HOOKS")"
   assert_eq "56a: every one is a 5-second command of the plugin's own script" "true" \
     "$(jq -r '[.hooks[][].hooks[] | select(.command | test("user-wait")) | .type == "command" and .timeout == 5 and (.command | startswith("${CLAUDE_PLUGIN_ROOT}/hooks/stride-hook.sh "))] | all' "$G56_HOOKS")"
@@ -13331,10 +13346,10 @@ else
   # Any other exit would deny the tool call, so on native Windows the two phases
   # must leave before the first exit 2 of the delegation block. It cannot run here.
   assert_eq "56a: the Windows delegation answers the waiting phases before its first exit 2" "yes" \
-    "$(awk '/^if \[ "\$_delegate_to_ps1" = "true" \]; then/ { d = 1 } d && /user-wait \| user-wait-end\)/ && !w { w = NR } d && /^ *exit 2/ && !e { e = NR } END { print (w && e && w < e) ? "yes" : "no" }' "$HOOK_SCRIPT")"
+    "$(awk '/^if \[ "\$_delegate_to_ps1" = "true" \]; then/ { d = 1 } d && /user-wait \| user-wait-end \| user-wait-stop\)/ && !w { w = NR } d && /^ *exit 2/ && !e { e = NR } END { print (w && e && w < e) ? "yes" : "no" }' "$HOOK_SCRIPT")"
   assert_eq "56a: and hands on the event, silently, with exit 0" \
     'powershell.exe -ExecutionPolicy Bypass -File "$PS1_SCRIPT" "$PHASE" "${2:-}" > /dev/null 2>&1|exit 0' \
-    "$(sed -n '/^    user-wait | user-wait-end)$/,/;;/p' "$HOOK_SCRIPT" | sed -n 's/^ *&& \(powershell\.exe\)/\1/p; s/^ *\(exit [0-9]*\)$/\1/p' | tr '\n' '|' | sed 's/|$//')"
+    "$(sed -n '/^    user-wait | user-wait-end | user-wait-stop)$/,/;;/p' "$HOOK_SCRIPT" | sed -n 's/^ *&& \(powershell\.exe\)/\1/p; s/^ *\(exit [0-9]*\)$/\1/p' | tr '\n' '|' | sed 's/|$//')"
 
   # --- 56b (matrix row 0): a prompt and its answer ---
   g49_reset; G56_D=$(g56_proj b1); g56_ask "$G56_D"
@@ -13599,6 +13614,144 @@ else
     assert_eq "56m: an agent id that is no plain name starts and ends nothing [${_g56_x:0:12}]" "0|0|0|0|0|/.user-wait.main" "$_g56_r/$(g56_files "$G56_D")"
   done
 
+  # --- 56u (W3408): the main agent's turn ends ---
+  # 15 seconds by default; here 1, so that a case takes no longer.
+  G56_ENV="STRIDE_TURN_WAIT_SECS=1"
+  G56_Q="started:question"
+  # g56_turn <project> [agent] [extra JSON] -- the turn ends by itself.
+  g56_turn() { local _x="${3:-}"; [ -n "$_x" ] || _x='{"stop_reason":"end_turn"}'; g56_raw "$1" user-wait-stop Stop "$(g56_in Stop "${2:-}" "" "" "$_x")"; }
+  # g56_done <project> <tool> <tool_input JSON> [result text] [agent] -- a finished tool call.
+  g56_done() {
+    g56_raw "$1" user-wait-end PostToolUse "$(g56_in PostToolUse "${5:-}" "$2" "" "$(jq -nc --argjson i "$3" --arg r "${4:-}" '{tool_input: $i, tool_result: {result_type: "success", text_result_for_llm: $r}}')")"
+  }
+  g56_note() { g56_raw "$1" user-wait-end Notification "$(g56_in Notification "" "" "$2")"; }
+  # What is left when nothing may be sent: requests and records, 2.5 s later.
+  g56_none() { sleep 2.5; printf '%s|%s' "$(g56_seen)" "$(g56_files "$1")"; }
+  # The names of the records of work that still runs.
+  g56_works() { (cd "$1/.stride" && ls -a | sed -n 's/^\.turn-wait\.4242\.777\.//p' | sed 's/^shell-.*/shell/; s/^agent-.*/agent/' || :) | sort | tr '\n' ' ' | sed 's/ $//'; }
+
+  g49_reset; G56_D=$(g56_proj u1); g56_turn "$G56_D"
+  assert_eq "56u: the hook at the end of a turn prints nothing and exits 0, and sends nothing yet" "0||" "$(g56_silent)|$(g56_seen)"
+  assert_eq "56u: copilot_turn_end_starts_question_wait" "$G56_Q" "$(g56_settle 1)"
+  assert_eq "56u: copilot_turn_end_starts_question_wait (the body)" \
+    '{"claim_id":777,"events":[{"step":"user_wait","state":"started","kind":"question"}],"client":{"plugin":"stride-copilot","version":"'"$G49_VER"'"}}' "$(g49_last .body)"
+  assert_eq "56u: the record holds the time and the gate's line alone, and no file a text or the token" "yes none" \
+    "$(grep -qE '^[0-9]{10} $' "$G56_D/.stride/.user-wait.4242.777.turn" && echo yes) $(grep -rlE "G56[A-Z]+SENTINEL|$G49_TOKEN" "$G56_D/.stride" 2>/dev/null || echo none)"
+  g56_end "$G56_D" UserPromptSubmit
+  assert_eq "56u: copilot_next_prompt_ends_turn_wait" "$G56_Q finished|" "$(g56_settle 2)|$(g56_files "$G56_D")"
+  for _g56_e in "PreToolUse Bash" "PreToolUse ask_user" SessionEnd; do
+    g49_reset; G56_D=$(g56_proj u2); g56_turn "$G56_D"; g56_settle 1 > /dev/null
+    # shellcheck disable=SC2086
+    set -- $_g56_e; g56_end "$G56_D" "$1" "" "${2:-}"
+    if [ "${2:-}" = ask_user ]; then
+      # The agent's question goes on where the ended turn's left off: one wait.
+      g56_question "$G56_D" "" ask_user; _g56_w="$G56_Q|.user-wait-on .user-wait.main"
+    else
+      _g56_w="$G56_Q finished|"
+    fi
+    assert_eq "56u: copilot_next_prompt_ends_turn_wait (the main agent's next event: $_g56_e)" "$_g56_w" "$(g56_settle 2)|$(g56_files "$G56_D")"
+  done
+  # The agent goes on before the time is up, and another turn ends later.
+  g49_reset; G56_D=$(g56_proj u3); g56_turn "$G56_D"; g56_end "$G56_D" UserPromptSubmit
+  assert_eq "56u: an agent that goes on within the time sends nothing" "|" "$(g56_none "$G56_D")"
+  g56_turn "$G56_D"; g56_settle 1 > /dev/null; g56_turn "$G56_D"
+  assert_eq "56u: a second end of the turn during the wait sends nothing" "$G56_Q" "$(g56_settle 2)"
+
+  # A helper, a shell command or an agent in the background still works.
+  for _g56_e in SubagentStart PreToolUse; do
+    g49_reset; G56_D=$(g56_proj u4); g56_end "$G56_D" "$_g56_e" h1 Bash; g56_turn "$G56_D"
+    _g56_r="$(g56_none "$G56_D")|$(g56_works "$G56_D")"
+    g56_end "$G56_D" SubagentStop h1; g56_turn "$G56_D"
+    assert_eq "56u: copilot_turn_end_with_running_work_sends_nothing (a subagent, seen at $_g56_e, until it stops)" \
+      "|.user-wait.turn|helper-h1 $G56_Q" "$_g56_r $(g56_settle 1)"
+  done
+  g49_reset; G56_D=$(g56_proj u5); _g56_r=""
+  for _g56_x in 'bash {"command":"x","mode":"async"}' 'Bash {"command":"x","detach":true}' 'powershell {"command":"x"} <command with shellId: 3 is still running after 30 seconds>' \
+    'bash {"command":"x"} <command started in background with shellId: 4>' 'task {"mode":"background"}' 'Task {"prompt":"x"} <command started in background>' 'bash {"command":"npm run dev > log 2>&1 &\necho ok"}' 'bash {"command":"a && b 2>&1"}' 'create {"mode":"async"} <command is still running>' \
+    'bash {"command":"x"} the service is still running in the background'; do
+    rm -f "$G56_D/.stride"/.turn-wait.*
+    set -- "${_g56_x%% *}" "${_g56_x#* }"; case "$2" in *'} '*) set -- "$1" "${2%%\} *}}" "${2#*\} }" ;; esac
+    g56_done "$G56_D" "$1" "$2" "${3:-}"; _g56_r="$_g56_r$(g56_silent)$(g56_works "$G56_D") "
+  done
+  assert_eq "56u: copilot_turn_end_with_running_work_sends_nothing (what a tool call leaves running)" \
+    "0|shell 0|shell 0|shell 0|shell 0|agent 0| 0|kept 0| 0| 0| " "$_g56_r"
+  g56_raw "$G56_D" user-wait-end PostToolUse '{"toolName":"bash","toolArgs":"{\"command\":\"x\",\"mode\":\"async\"}"}'
+  assert_eq "56u: copilot_turn_end_with_running_work_sends_nothing (camelCase names, the arguments as a text)" "shell" "$(g56_works "$G56_D")"
+  g49_reset; G56_D=$(g56_proj u6); g56_done "$G56_D" bash '{"mode":"async"}'; g56_done "$G56_D" bash '{"mode":"async"}'; g56_turn "$G56_D"
+  _g56_r=$(g56_none "$G56_D"); g56_note "$G56_D" agent_completed; g56_note "$G56_D" shell_completed; g56_turn "$G56_D"; _g56_r="$_g56_r $(g56_none "$G56_D")"
+  g56_note "$G56_D" shell_detached_completed; g56_turn "$G56_D"
+  assert_eq "56u: copilot_turn_end_with_running_work_sends_nothing (two commands, until both are over)" "|.user-wait.turn |.user-wait.turn $G56_Q" "$_g56_r $(g56_settle 1)"
+  g49_reset; G56_D=$(g56_proj u7); g56_done "$G56_D" task '{"mode":"background"}'; g56_turn "$G56_D"
+  _g56_r=$(g56_none "$G56_D"); g56_note "$G56_D" agent_idle; g56_turn "$G56_D"
+  assert_eq "56u: copilot_turn_end_with_running_work_sends_nothing (an agent in the background, until it is over)" "|.user-wait.turn $G56_Q" "$_g56_r $(g56_settle 1)"
+  # Copilot resumes the agent when such work is over, so the ended turn is no wait any more.
+  for _g56_e in shell_completed agent_completed SubagentStop; do
+    g49_reset; G56_D=$(g56_proj u8); g56_turn "$G56_D"
+    case "$_g56_e" in SubagentStop) g56_end "$G56_D" SubagentStop h1 ;; *) g56_note "$G56_D" "$_g56_e" ;; esac
+    assert_eq "56u: work that ends after the turn resumes the agent, so nothing is sent ($_g56_e)" "|" "$(g56_none "$G56_D")"
+  done
+  g49_reset; G56_D=$(g56_proj u9); g56_turn "$G56_D"; g56_settle 1 > /dev/null; g56_next "$G56_D" h1
+  assert_eq "56u: a subagent that shows itself only now ends the wait" "$G56_Q finished" "$(g56_settle 2)"
+  g49_reset; G56_D=$(g56_proj u10); g56_done "$G56_D" bash '{"command":"x &"}'; g56_next "$G56_D" h1; g56_end "$G56_D" SessionEnd; g56_turn "$G56_D"
+  assert_eq "56u: the end of the session forgets what ran" "$G56_Q" "$(g56_settle 1)"
+
+  # The Stop gate's refusal as it leaves it, after this hook noted the turn.
+  g49_reset; G56_D=$(g56_proj u11); printf 's56 1\n' > "$G56_D/.stride/.stop-gate-blocks"; g56_turn "$G56_D"; printf 's56 2\n' > "$G56_D/.stride/.stop-gate-blocks"
+  assert_eq "56u: copilot_refused_stop_sends_nothing" "|.user-wait.turn" "$(g56_none "$G56_D")"
+  g49_reset; G56_D=$(g56_proj u12); printf 's56 3\n' > "$G56_D/.stride/.stop-gate-blocks"; g56_turn "$G56_D"; rm -f "$G56_D/.stride/.stop-gate-blocks"
+  assert_eq "56u: a stop the gate permits after its refusals starts the wait" "$G56_Q" "$(g56_settle 1)"
+  # Once it has refused too often the gate permits and leaves its line as it was.
+  g49_reset; G56_D=$(g56_proj u12b); printf 's56 5\n' > "$G56_D/.stride/.stop-gate-blocks"; g56_turn "$G56_D"
+  assert_eq "56u: a stop the gate permits with its line kept starts the wait" "$G56_Q" "$(g56_settle 1)"
+
+  # Nothing to report to.
+  _g56_r=""
+  g49_reset; G56_D=$(g56_proj u13); rm -f "$G56_D/.stride-env-cache"; g56_turn "$G56_D"
+  assert_eq "56u: copilot_turn_end_without_claim_sends_nothing" "0||" "$(g56_silent)$(g56_none "$G56_D")"
+  G56_D=$(g56_proj u14); G56_ENV="STRIDE_TURN_WAIT_SECS=1 STRIDE_LIVE_REPORTING=0"; g56_turn "$G56_D"; _g56_r="$_g56_r$(g56_silent)$(g56_none "$G56_D") "
+  G56_ENV="STRIDE_TURN_WAIT_SECS=1"
+  G56_D=$(g56_proj u15); printf 'live_reporting: off\n' > "$G56_D/.stride.md"; g56_turn "$G56_D"; _g56_r="$_g56_r$(g56_silent)$(g56_none "$G56_D") "
+  G56_D=$(g56_proj u16); printf '1\n' > "$G56_D/.stride/.user-wait-refused.4242.777"; g56_turn "$G56_D"; _g56_r="$_g56_r$(g56_silent)$(g56_none "$G56_D")"
+  assert_eq "56u: copilot_turn_end_when_off_or_refused_sends_nothing" "0|| 0|| 0||.user-wait-refused" "$_g56_r"
+  G56_D=$(g56_proj u17); echo 422 > "$G49_ACT.status"; g56_turn "$G56_D"; g56_settle 1 > /dev/null; g56_turn "$G56_D"
+  assert_eq "56u: copilot_turn_end_when_off_or_refused_sends_nothing (a refusal at this start)" "$G56_Q|.user-wait-refused" "$(g56_none "$G56_D")"
+
+  # One wait.
+  g49_reset; G56_D=$(g56_proj u18); g56_turn "$G56_D"; g56_settle 1 > /dev/null; g56_ask "$G56_D"; g56_settle 2 > /dev/null; g56_end "$G56_D" UserPromptSubmit
+  assert_eq "56u: copilot_turn_wait_and_prompt_are_one_wait" "$G56_Q finished" "$(g56_settle 2)"
+
+  # Broken input, a subagent's turn and a turn that did not end by itself.
+  g49_reset; G56_D=$(g56_proj u19); _g56_r=""
+  for _g56_x in '' 'not json' '[1]' '{}' '{"stop_reason":7}' '{"stop_reason":"end_turn "}' '{"stop_reason":"error"}' '{"stop_reason":"end_turn","agent_id":"../x"}' '{"stop_reason":"end_turn","agent_id":"h1"}'; do
+    g56_raw "$G56_D" user-wait-stop Stop "$_g56_x"; _g56_r="$_g56_r$(g56_silent) "
+  done
+  g56_raw "$G56_D" user-wait-stop PreToolUse '{"stop_reason":"end_turn"}'; g56_raw "$G56_D" user-wait-stop "" '{"stop_reason":"end_turn"}'
+  assert_eq "56u: copilot_malformed_turn_end_input_sends_nothing" "0| 0| 0| 0| 0| 0| 0| 0| 0| |" "$_g56_r$(g56_none "$G56_D")"
+  g56_raw "$G56_D" user-wait-stop Stop '{"stopReason":"end_turn"}'
+  assert_eq "56u: the camelCase name of the reason is read too" "$G56_Q" "$(g56_settle 1)"
+
+  # The claim ends while the start waits.
+  g49_reset; G56_D=$(g56_proj u20); g56_done "$G56_D" bash '{"mode":"async"}'; g56_turn "$G56_D"
+  g56_post "$G56_D" 4242/complete PATCH '{"data":{"id":4242,"identifier":"W9001","needs_review":true},"hooks":[]}'
+  _g56_r="$(g56_files "$G56_D")$(g56_works "$G56_D")"
+  G56_D=$(g56_proj u21); g56_turn "$G56_D"; g56_post "$G56_D" 4242/complete PATCH '{"data":{"id":4242,"identifier":"W9001","needs_review":true},"hooks":[]}'; _g56_r="$_g56_r $(g56_none "$G56_D")"
+  # Released: the cache names no claim any more.
+  G56_D=$(g56_proj u22); g56_done "$G56_D" bash '{"mode":"async"}'; g56_turn "$G56_D"; rm -f "$G56_D/.stride-env-cache"; g56_next "$G56_D"; _g56_r="$_g56_r $(g56_none "$G56_D")$(g56_works "$G56_D")"
+  G56_D=$(g56_proj u23); g56_done "$G56_D" bash '{"mode":"async"}'; g56_turn "$G56_D"; g56_claim "$G56_D" 778; _g56_r="$_g56_r $(g56_files "$G56_D")$(g56_works "$G56_D")"
+  assert_eq "56u: copilot_claim_end_clears_pending_turn_wait (completed, completed with nothing running, released, claimed again)" " | | " "$_g56_r"
+  G56_ENV=""
+
+  # .stride is replaced by a link while the start waits.
+  g49_reset; G56_D=$(g56_proj u24); G56_ENV="STRIDE_TURN_WAIT_SECS=2"; g56_turn "$G56_D"; G56_ENV=""
+  mv "$G56_D/.stride" "$G56_D/other"; ln -s "$G56_D/other" "$G56_D/.stride"
+  # A worker that went on there would take this lock over after 5 seconds.
+  rm -f "$G56_D/other/.user-wait.4242.777.turn"; printf 'dead.1\n' > "$G56_D/other/.user-wait-lock.4242.777"; sleep 8.5
+  assert_eq "56u: a folder that became a link while the start waited is not used" "|.user-wait-lock" "$(g56_seen)|$(g56_files "$G56_D")"
+
+  # The delay itself, and the tests' way to shorten it.
+  assert_eq "56u: copilot_turn_wait_is_fifteen_seconds, and the tests can only shorten it" "15 15 15 15 15 3 " \
+    "$(eval "$(awk '$0 == "stride_turn_wait_secs() {" {on=1} on {print} on && /^}$/ {exit}' "$HOOK_SCRIPT")"; for _g56_x in "" 0 16 x 15 3; do STRIDE_TURN_WAIT_SECS="$_g56_x" stride_turn_wait_secs; printf ' '; done)"
+
   # --- 56n (integration): through hooks.json's own commands ---
   # g56_event <project> <event> <input> -- every command Copilot would run for
   # it, a matcher read as a whole-value regex on the tool name or the type.
@@ -13630,7 +13783,7 @@ else
   # --- 56o: the shared functions, the PowerShell half and the docs ---
   G56_REF="$SCRIPT_DIR/../../stride/hooks/stride-hook.sh"
   if [ -f "$G56_REF" ] && grep -q '^stride_user_wait_sync() {' "$G56_REF"; then
-    for _g56_fn in stride_user_wait_read stride_user_wait_kind stride_user_wait_lock stride_user_wait_sync; do
+    for _g56_fn in stride_turn_wait_secs stride_user_wait_read stride_user_wait_kind stride_user_wait_lock stride_user_wait_sync; do
       _g56_a=$(awk -v f="$_g56_fn() {" '$0 == f {on=1} on {print} on && /^}$/ {exit}' "$HOOK_SCRIPT")
       _g56_b=$(awk -v f="$_g56_fn() {" '$0 == f {on=1} on {print} on && /^}$/ {exit}' "$G56_REF")
       assert_eq "56o: $_g56_fn is stride's, byte for byte" "same" \
@@ -13667,7 +13820,7 @@ else
     sed "$1" "$HOOK_SCRIPT" > "$G56_DIR/bk/hooks/stride-hook.sh"
     if cmp -s "$G56_DIR/bk/hooks/stride-hook.sh" "$HOOK_SCRIPT"; then echo "$G56_DIR/UNCHANGED"; else echo "$G56_DIR/bk/hooks/stride-hook.sh"; fi
   }
-  G56_BK=$(g56_break 's/ elif \. == "elicitation_dialog" then "question" else "" end)$/ else "question" end)/')
+  G56_BK=$(g56_break 's/ elif \. == "agent_completed" or \. == "agent_idle" then "agent" else "" end)$/ else "question" end)/')
   g49_reset; G56_D=$(g56_proj p1); g56_raw "$G56_D" user-wait Notification "$(g56_in Notification "" "" agent_idle)" "$G56_BK"
   assert_eq "56p: break-it -- without the type check another notification starts a wait" "started:question|.user-wait-on .user-wait.main" "$(g56_settle 1)|$(g56_files "$G56_D")"
   G56_BK=$(g56_break 's/^      PreToolUse:question) _kind=question ;;$/      PreToolUse:*) _kind=question ;;/')
